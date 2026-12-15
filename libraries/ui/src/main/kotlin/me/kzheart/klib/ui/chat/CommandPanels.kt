@@ -32,7 +32,7 @@ public class CommandPanels(private val plugin: JavaPlugin, private val scope: Sc
         val bridge = BukkitCommandRegistrar.discover(plugin,plugin.name.lowercase(Locale.ROOT))
         CommandModule.install(scope,{ name,spec,dispatcher ->
             spec.helpStyle(::helpStyle); bridge.register(name,spec,dispatcher)
-        },{ call,failure -> call.sender().sendMessage("§c${plugin.name}："+if(failure is IllegalArgumentException || failure is IllegalStateException) failure.message else "操作未完成，请查看本插件日志") })
+        },{ call,_ -> call.sender().sendMessage("§c操作未能完成，请稍后再试。") })
         prompts = BukkitChatPrompts.install(scope,plugin)
         panels = BukkitChatPanels.install(scope,plugin,plugin.name.lowercase(Locale.ROOT)+"_panel",prompts,ChatPanelOptions.builder().preferSignInput(true).build())
     }

@@ -1,6 +1,7 @@
 package me.kzheart.klib.ui
 
 import java.util.Objects
+import java.util.Optional
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
@@ -35,6 +36,7 @@ class ReactiveMenuSession<S> internal constructor(private val viewer: Player, in
     private lateinit var page: MenuPage<S>
     private lateinit var navigation: MenuNavigation
     @Volatile private var replacing = false
+    @Volatile private var endedBy: CloseReason? = null
 
     internal fun initialize(page: MenuPage<S>, navigation: MenuNavigation) {
         this.page = page
@@ -52,9 +54,13 @@ class ReactiveMenuSession<S> internal constructor(private val viewer: Player, in
         var mounted: MenuHolder? = null
         try {
             mounted = renderer.open(viewer, page.id, model, page.configureWindow)
+            if (mounted.session().isClosed()) {
+                endedBy = mounted.session().closeReason().orElse(CloseReason.REPLACED)
+                release()
+                return
+            }
             attach(mounted)
             replacing = false
-            check(isCurrent()) { "menu was replaced while opening" }
             page.onOpen.accept(this)
         } catch (failure: Throwable) {
             release()
@@ -71,6 +77,10 @@ class ReactiveMenuSession<S> internal constructor(private val viewer: Player, in
         holder = attached
         attached.session().scope().install(Disposable { if (holder === attached) release() })
     }
+
+    /** 本次打开结束的原因；开窗被其他插件取消时为 `OPEN_CANCELLED`，仍打开时为空。 */
+    fun closeReason(): Optional<CloseReason> =
+        Optional.ofNullable(endedBy ?: holder?.session()?.closeReason()?.orElse(null))
     @JvmName("buildModel") internal fun buildModel(): MenuModel {
         MenuRenderer.ensureMainThread("构建状态菜单")
         check(!rendering) { "recursive menu render" }

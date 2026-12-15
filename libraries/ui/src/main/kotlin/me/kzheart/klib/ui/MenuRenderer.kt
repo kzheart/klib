@@ -44,14 +44,13 @@ class MenuRenderer private constructor(private val owner: Scope, private val plu
         holder(player.openInventory.topInventory)?.close(CloseReason.REPLACED)
         val session = MenuSession.open(owner, name, model, { returnToInventory(player, it) }, { dropAtPlayer(player, it) })
         val menuHolder = MenuHolder(player, session, this)
-        try {
+        val view = try {
             configure.accept(session)
             val inventory = createInventory(inventoryFactory, menuHolder, model)
             menuHolder.attach(inventory)
             synchronized(this) { ensureOpen(); open.add(menuHolder) }
             render(menuHolder)
             player.openInventory(inventory)
-            return menuHolder
         } catch (failure: Throwable) {
             synchronized(this) { open.remove(menuHolder) }
             try { session.close(CloseReason.RENDER_FAILED) } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
@@ -60,6 +59,22 @@ class MenuRenderer private constructor(private val owner: Scope, private val plu
             }
             throw failure
         }
+        settleOpening(player, menuHolder, view != null)
+        return menuHolder
+    }
+
+    /** 开窗被取消、被同步替换或玩家已离线都是正常结果：当场关闭会话，不留活跃窗口与子 Scope。 */
+    private fun settleOpening(player: Player, menuHolder: MenuHolder, opened: Boolean) {
+        if (menuHolder.session().isClosed()) return
+        val reason = when {
+            !player.isOnline || (Bukkit.getServer() != null && Bukkit.getPlayer(player.uniqueId) !== player) -> CloseReason.PLAYER
+            !opened -> CloseReason.OPEN_CANCELLED
+            player.openInventory.topInventory.holder !== menuHolder -> CloseReason.REPLACED
+            else -> return
+        }
+        close(menuHolder, reason)
+        val stale = holder(player.openInventory.topInventory)
+        if (player.isOnline && stale != null && stale !== menuHolder && stale.session().isClosed()) player.closeInventory()
     }
     fun <S> openReactive(player: Player, name: String, initialState: S,
                           view: Function<in ReactiveMenuSession<S>, MenuModel>): ReactiveMenuSession<S> {

@@ -87,6 +87,7 @@ class MenuSession private constructor(private val parent: Scope, private val sco
     @get:JvmSynthetic
     val isClosed: Boolean get() = isClosed()
     @Synchronized fun isClosed(): Boolean = closeResult != null
+    @Synchronized fun closeReason(): Optional<CloseReason> = Optional.ofNullable(closeResult?.reason())
     override fun dispose() { close(CloseReason.SCOPE_CLOSED) }
     private fun ensureOpen() { check(!closing && closeResult == null && !scope.isClosed) { "menu session is closed" } }
     private fun cloneItems(items: List<ItemStack>): List<ItemStack> = items.map { it.clone() }

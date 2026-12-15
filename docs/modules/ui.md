@@ -91,10 +91,13 @@ ReactiveMenuSession<Integer> counter = menus.openReactive(
 | `bind(subscription)` | 把 `Disposable` 订阅交给已有菜单 Scope，关闭、替换、父作用域重建/关闭时释放 |
 | `holder()` / `scope()` | 获取当前窗口的 `MenuHolder` 与 `MenuSession.scope()`；标题或尺寸变化会更换窗口和 Scope |
 | `isCurrent()` | 主线程检查原 Player 实例仍在线，且顶部物品栏持有本次打开唯一的 `MenuHolder` |
+| `closeReason()` | 本次打开结束的原因；仍打开时为空，开窗被其他插件取消时为 `OPEN_CANCELLED` |
 | `navigate(action)` | 下一 tick 执行导航；等待期间的重复调用返回 false，状态改变或会话失效会丢弃动作 |
 
 - 视图函数在首次打开和刷新时调用，只构建完整 `MenuModel`。不要在里面扫描解锁、查询数据库、订阅事件或修改状态；读取/扫描放在打开前或明确的业务事件中。
 - 相同菜单定义可以复用，每次打开的状态、读取与订阅不共享。框架不会深复制任意业务状态，不能原地修改状态对象来绕过 `update`。
+- 开窗被其他插件取消（`InventoryOpenEvent` 被拒）是正常结果：`openReactive(...)` 照常返回，`isCurrent()` 为 false、`closeReason()` 为 `OPEN_CANCELLED`，`onOpen` 不执行，不记错误日志。拒绝方负责告诉玩家原因；需要重试或提示的调用方读 `closeReason()`，返回后要继续 `push`/`invalidate` 的先判 `isCurrent()`。
+- `MenuRenderer.open(...)` 遇到同样情况返回已关闭的 `MenuHolder`，`session().closeReason()` 给出原因；开窗期间被同步打开的其他窗口替换为 `REPLACED`，玩家已离线为 `PLAYER`。会话与子 Scope 当场释放，不留残窗。
 - Bukkit 可能为同一个底层物品栏返回不同包装对象；会话使用 `MenuHolder` 对象身份判断当前菜单，仍拒绝其他 holder、已关闭会话和重连后的旧 Player。
 - 例如图鉴 lore 翻页只更新以条目 ID 为键的页码；商品浏览使用已准备好的目录/计数器快照。配方、价格、解锁规则仍由业务决定。
 
@@ -592,6 +595,7 @@ val model = menu("工具", 1) {
 
 `CommandPanels(plugin, scope)` 在启动时安装命令模块、聊天输入与字段面板，统一读取业务插件自带的 `command-help.yml`。
 帮助样式随文件修改重新读取；解析失败保留原样式并记录告警。业务命令仍负责权限与校验。
+- 路由里预期的拒绝抛 `CommandRejectedException`，玩家只看到它的消息。其他未捕获异常按故障记录，玩家只收到「操作未能完成，请稍后再试。」，不回显插件名或异常原文。
 
 ```kotlin
 val panels = CommandPanels(this, context().scope())

@@ -56,6 +56,10 @@ final class MenuTestEnvironment implements AutoCloseable {
     int opens;
     boolean rejectScheduling;
     boolean wrapTopInventory;
+    /** Simulates Paper cancelling InventoryOpenEvent: the previous window closes and openInventory returns null. */
+    boolean rejectOpen;
+    /** Runs inside openInventory after the new window is shown, like a listener opening another window synchronously. */
+    java.util.function.Consumer<Player> duringOpen;
     int failNextInventorySlot = -1;
 
     MenuTestEnvironment() throws Exception {
@@ -120,8 +124,10 @@ final class MenuTestEnvironment implements AutoCloseable {
                     if (before != null && before.getHolder() instanceof MenuHolder) {
                         menus.onClose(new InventoryCloseEvent(view(reference[0], before, bag)));
                     }
+                    if (rejectOpen) { current.put(reference[0], inventory(null, 9)); return null; }
                     current.put(reference[0], (Inventory) args[0]); opens++;
-                    return view(reference[0], (Inventory) args[0], bag);
+                    if (duringOpen != null) duringOpen.accept(reference[0]);
+                    return view(reference[0], current.get(reference[0]), bag);
                 case "closeInventory":
                     Inventory closing = current.get(p);
                     current.put(reference[0], inventory(null, 9));

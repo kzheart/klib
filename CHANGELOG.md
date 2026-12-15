@@ -1,5 +1,11 @@
 # 更新日志
 
+## 0.19.9 — 2026-12-16
+
+- UI 新增 `CloseReason.OPEN_CANCELLED`：开窗被其他插件取消时，`MenuRenderer.open` 返回已关闭的会话，`openReactive` 返回 `isCurrent() == false` 的会话，不再抛 `menu was replaced while opening`、不记渲染错误，也不残留活跃窗口或子 Scope。
+- `MenuSession` 与 `ReactiveMenuSession` 新增 `closeReason()`，可区分开窗被取消、被同步替换与玩家离线。
+- `CommandPanels` 的未捕获故障只向执行者发送「操作未能完成，请稍后再试。」，不再回显插件名与 `IllegalArgumentException`/`IllegalStateException` 原文；预期拒绝改用 `CommandRejectedException`。
+
 ## 0.19.8 — 2026-11-16
 
 - UI 投放区使用单次状态转换处理光标整叠交换；准入条件失效或拒绝新物品时保留原槽与光标，原有物品仍可取回。

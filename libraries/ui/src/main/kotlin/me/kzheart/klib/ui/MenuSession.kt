@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicLong
 class MenuSession private constructor(private val parent: Scope, private val scope: Scope,
                                       @Volatile private var model: MenuModel,
                                       private val returnTarget: ItemReturnTarget, private val overflowSink: OverflowSink?) : Disposable {
+    // During parent shutdown the child is already in the parent's reverse-order drain.
+    private val parentCleanup = Disposable { close(CloseReason.SCOPE_CLOSED, closeChild = false) }
     private val dropZones = ArrayList<DropZoneController>()
     private var closing = false
     private var closeResult: MenuCloseResult? = null
@@ -42,8 +44,10 @@ class MenuSession private constructor(private val parent: Scope, private val sco
     @Synchronized fun refreshEvery(period: Ticks, refresh: Runnable): TaskHandle { ensureOpen(); return scope.every(period, refresh) }
 
     /** 回调在会话锁外执行，避免归还物品和作用域拆除与状态锁形成死锁。 */
+    fun close(reason: CloseReason): MenuCloseResult = close(reason, closeChild = true)
+
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-    fun close(reason: CloseReason): MenuCloseResult {
+    private fun close(reason: CloseReason, closeChild: Boolean): MenuCloseResult {
         val zones = synchronized(this) {
             while (closing) {
                 closeResult?.let { return it }
@@ -75,8 +79,8 @@ class MenuSession private constructor(private val parent: Scope, private val sco
             closing = false
             (this as java.lang.Object).notifyAll()
         }
-        parent.remove(this)
-        try { scope.close() }
+        parent.remove(parentCleanup)
+        try { if (closeChild) scope.close() }
         catch (closeFailure: RuntimeException) {
             if (returnFailure != null) returnFailure.addSuppressed(closeFailure) else throw closeFailure
         }
@@ -100,7 +104,7 @@ class MenuSession private constructor(private val parent: Scope, private val sco
             val businessName = name.trim()
             require(businessName.isNotEmpty()) { "menu name must not be blank" }
             val menuScope = parent.scope("menu:$businessName#${java.lang.Long.toUnsignedString(SESSION_IDS.incrementAndGet())}") { }
-            return parent.install(MenuSession(parent, menuScope, model, returnTarget, overflowSink))
+            return MenuSession(parent, menuScope, model, returnTarget, overflowSink).also { parent.install(it.parentCleanup) }
         }
     }
 }

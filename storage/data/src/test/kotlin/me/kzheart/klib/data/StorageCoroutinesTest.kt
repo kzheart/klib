@@ -5,6 +5,16 @@ import org.junit.jupiter.api.Test
 import java.util.Optional
 import java.util.concurrent.CompletableFuture
 class StorageCoroutinesTest {
+    @Test fun cancelledPutDoesNotCancelAcceptedWrite(): Unit = runBlocking {
+        val pending = CompletableFuture<Void>()
+        val session = object : StorageSession by Session() {
+            override fun put(namespace: String, key: String, value: ByteArray) = pending
+        }
+        val job = launch(start = CoroutineStart.UNDISPATCHED) { session.putAwait("n", "k", byteArrayOf(1)) }
+        job.cancelAndJoin()
+        assertTrue(pending.complete(null))
+    }
+
     private class Session : StorageSession {
         val values = linkedMapOf<String, ByteArray>()
         @Volatile var closed = 0

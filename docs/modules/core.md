@@ -331,7 +331,10 @@ public void loadAndApply(final Player player) {
 
 ### 低层同步 Executor 的限制
 
-`Scope.syncExecutor()` 仍保留：内置后端对关闭后的新提交抛出 `RejectedExecutionException`，已排队的命令随作用域取消。
+关闭或重建会等待子树中已开始的 `submitSync` 回调结束，再在锁外按注册逆序释放资源。并发关闭会等待排空完成。
+回调或释放函数中直接关闭、重建自身或祖先会抛出 `IllegalStateException`，请在回调返回后执行这些操作。
+
+`Scope.syncExecutor()` 的内置后端对排空期间和关闭后的新提交抛出 `RejectedExecutionException`，已排队的命令随作用域取消。
 
 但 `Executor` 收到的只是一个不透明的 `Runnable`，无法在跳过业务回调的同时替它完成任意 JDK 派生 Future。
 因此 `stage.thenApplyAsync(..., scope.syncExecutor())` 在**先入队、再关闭**时仍可能永不完成；需要可靠结果的流水线使用 `submitSync` 或 `AsyncTasks`。

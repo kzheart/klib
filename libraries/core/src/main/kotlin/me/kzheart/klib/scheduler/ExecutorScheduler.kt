@@ -17,8 +17,10 @@ class ExecutorScheduler(
     private val syncExecutor: Executor
 ) : KScheduler, DiagnosticSource {
     private val scopedSyncExecutor = Executor { command ->
-        if (scope.isClosed) throw RejectedExecutionException("Scope is closed: ${scope.name()}")
-        sync(command)
+        val handle = try { handle() } catch (failure: IllegalStateException) {
+            throw RejectedExecutionException("Scope is not accepting tasks: ${scope.name()}", failure)
+        }
+        submitSync(handle, command)
     }
 
     private fun handle() = scope.install(ScopedTaskHandle<Future<*>>(
@@ -40,8 +42,9 @@ class ExecutorScheduler(
         }
     }
 
-    override fun sync(task: Runnable): TaskHandle {
-        val handle = handle()
+    override fun sync(task: Runnable): TaskHandle = submitSync(handle(), task)
+
+    private fun submitSync(handle: ScopedTaskHandle<Future<*>>, task: Runnable): TaskHandle {
         return handle.submit { syncExecutor.execute(handle.once(task)) }
     }
 

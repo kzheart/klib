@@ -355,11 +355,13 @@ CompletionStage<JdbcExecutor> ready = JdbcExecutor.open(dataSource, 2, 128, engi
 
 取消尚未开始的 future 会跳过其回调；取消已开始的 future 只停止等待，不中断事务、不保证回滚。实际 JDBC 超时仍需配置驱动、数据源或 statement；队列有界不能解决数据库永不返回的问题。
 
-Kotlin 直接调用与 Java 共用的 SQL 执行器，通过内置协程的 `await()` 挂起等待：
+`Database.read`、`Database.transaction` 和 `StorageSession` 的挂起读写及事务只取消等待，已受理的排队工作仍会执行。不要因等待被取消而重新提交写入。
+
+直接使用 SQL 执行器时，可通过 `observeOperation()` 获得相同的取消语义。
 
 ```kotlin
 import me.kzheart.klib.data.jdbc.JdbcExecutor
-import kotlinx.coroutines.future.await
+import me.kzheart.klib.scope.observeOperation
 
 data class Profile(val id: Int, val note: String?)
 
@@ -368,7 +370,7 @@ suspend fun load(sql: JdbcExecutor, id: Int): Profile? =
         client.queryOne("SELECT id, note FROM profile WHERE id = ?",
             { statement -> statement.setInt(1, id) },
             { row -> Profile(row.getInt("id"), row.getString("note")) })
-    }.await().orElse(null)
+    }.observeOperation().orElse(null)
 ```
 
 `work` / `transaction` 回调仍是不可挂起函数；不要在里面 `delay`、`await` 或 `join`。Java 与 Kotlin 的连接、事务、异常和关闭语义相同。

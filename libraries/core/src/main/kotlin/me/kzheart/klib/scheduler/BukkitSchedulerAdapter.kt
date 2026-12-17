@@ -21,8 +21,10 @@ class BukkitSchedulerAdapter(
     private val asyncExecutor = BukkitAsyncExecutor()
     private val syncExecutor = Executor { scheduler.runTask(plugin, it) }
     private val scopedSyncExecutor = Executor { command ->
-        if (scope.isClosed) throw RejectedExecutionException("Scope is closed: ${scope.name()}")
-        sync(command)
+        val handle = try { handle() } catch (failure: IllegalStateException) {
+            throw RejectedExecutionException("Scope is not accepting tasks: ${scope.name()}", failure)
+        }
+        schedule(handle, Ticks.of(0), command)
     }
 
     private fun handle() = scope.install(ScopedTaskHandle<BukkitTask>(scope, { it.cancel() }))
@@ -36,8 +38,9 @@ class BukkitSchedulerAdapter(
         }
     }
 
-    override fun after(delay: Ticks, task: Runnable): TaskHandle {
-        val handle = handle()
+    override fun after(delay: Ticks, task: Runnable): TaskHandle = schedule(handle(), delay, task)
+
+    private fun schedule(handle: ScopedTaskHandle<BukkitTask>, delay: Ticks, task: Runnable): TaskHandle {
         return handle.submit {
             handle.attach(scheduler.runTaskLater(plugin, handle.once(observed(task)), delay.value()))
         }

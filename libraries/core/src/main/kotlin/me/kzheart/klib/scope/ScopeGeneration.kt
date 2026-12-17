@@ -19,35 +19,25 @@ internal class ScopeGeneration(private val owner: ScopeImpl, private val parent:
         attachments[type]?.let(type::cast) ?: factory.apply(this).also { attachments[type] = it }
     }
     fun invalidate() { active = false }
-    fun releaseAttachments(initial: ScopeLifecycleException?, message: String): ScopeLifecycleException? {
-        val values = attachments.values.toList()
+    fun detachInto(target: MutableList<Disposable>) {
+        target.addAll(attachments.values.toList().asReversed())
         attachments.clear()
-        var aggregate = initial
-        values.asReversed().forEach {
-            try { it.dispose() } catch (failure: Throwable) {
-                val errors = aggregate ?: ScopeLifecycleException(message).also { aggregate = it }
-                errors.addFailure(failure)
-            }
-        }
-        return aggregate
     }
 
     private inner class View : Scope {
-        fun generation(): ScopeGeneration = call { this@ScopeGeneration }
+        fun generation(): ScopeGeneration = this@ScopeGeneration
         override fun name(): String = owner.name()
         override fun isClosed(): Boolean = !active
         override fun <T : Disposable> install(resource: T): T = call { owner.install(resource) }
         override fun remove(resource: Disposable) = owner.removeInGeneration(this@ScopeGeneration, resource)
-        override fun scope(name: String, configure: Consumer<in Scope>): Scope = call {
-            val child = owner.scope(name) { configure.accept(of(it).view()) }
-            of(child).view()
-        }
+        override fun scope(name: String, configure: Consumer<in Scope>): Scope =
+            owner.child(name, { configure.accept(of(it).view()) }, this@ScopeGeneration)
         override fun <T> registerCapability(type: Class<T>, capability: T): T = call { owner.registerCapability(type, capability) }
         override fun <T> findCapability(type: Class<T>): Optional<T> = call { owner.findCapability(type) }
         override fun <T> requireCapability(type: Class<T>): T = call { owner.requireCapability(type) }
-        override fun rebuild() = call { owner.rebuild() }
+        override fun rebuild() = owner.transition(true, this@ScopeGeneration)
         override fun dispose() = close()
-        override fun close() = owner.closeInGeneration(this@ScopeGeneration)
+        override fun close() = owner.transition(false, this@ScopeGeneration)
     }
 
     companion object {

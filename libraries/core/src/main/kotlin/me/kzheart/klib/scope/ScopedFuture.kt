@@ -30,16 +30,14 @@ internal class ScopedFuture<S, T> : CompletableFuture<T>(), Disposable {
             if (result.isDone) return
             if (failure != null) { result.completeExceptionally(failure); return }
             try {
-                generation.call {
-                    if (!result.isDone) {
-                        this.value = value
-                        val reference = result.pending
-                        val handle = scheduler.sync { reference.get()?.run() }
-                        queued.set(handle)
-                        if (handle.isCancelled) result.cancel(false)
-                        if (result.isDone) release()
-                    }
-                }
+                if (!generation.isActive()) { result.cancel(false); return }
+                this.value = value
+                val reference = result.pending
+                // A direct executor may enter the business callback inline.
+                val handle = scheduler.sync { reference.get()?.run() }
+                queued.set(handle)
+                if (handle.isCancelled) result.cancel(false)
+                if (result.isDone) release()
             } catch (rejection: Throwable) { reject(rejection) }
         }
         @Suppress("UNCHECKED_CAST")
@@ -65,15 +63,14 @@ internal class ScopedFuture<S, T> : CompletableFuture<T>(), Disposable {
             val generation = try { ScopeGeneration.of(scope) } catch (_: IllegalStateException) {
                 return CompletableFuture<T>().also { it.cancel(false) }
             }
+            if (!generation.isActive()) return CompletableFuture<T>().also { it.cancel(false) }
             val result = ScopedFuture<S, T>()
             val submission = Submission(generation, result, action)
             result.pending.set(submission)
             try {
-                submission.scheduler = generation.call {
-                    val owner = generation.view()
-                    owner.install(result)
-                    owner.requireCapability(SchedulerFactory::class.java).forScope(owner)
-                }
+                val owner = generation.view()
+                owner.install(result)
+                submission.scheduler = owner.requireCapability(SchedulerFactory::class.java).forScope(owner)
                 val reference = result.pending
                 source.whenComplete { value, failure -> reference.get()?.accept(value, failure) }
             } catch (rejection: Throwable) { submission.reject(rejection) }

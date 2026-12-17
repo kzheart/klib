@@ -103,22 +103,29 @@ private class ScopeMainDispatcher(
     private val lifetime: CoroutineLifetime,
 ) : CoroutineDispatcher() {
     override fun dispatch(context: CoroutineContext, block: Runnable) {
+        if (!lifetime.generation.isActive()) {
+            cancelAndDispatch(context, block, null)
+            return
+        }
         val claimed = AtomicBoolean()
         // Java and Kotlin share registration, generation checks, rejection and queued cancellation.
         lifetime.generation.view().submitSync {
             if (claimed.compareAndSet(false, true)) block.run()
         }.whenComplete { _, failure ->
             if (failure != null && claimed.compareAndSet(false, true)) {
-                val cancellation = CancellationException("Klib main dispatcher is no longer available")
-                cancellation.initCause(failure)
-                try {
-                    context[Job]?.cancel(cancellation)
-                } finally {
-                    // Resume only the already-cancelled continuation, away from the closing thread.
-                    // Its finally blocks must not access Bukkit after the generation has ended.
-                    Dispatchers.Default.dispatch(context, block)
-                }
+                cancelAndDispatch(context, block, failure)
             }
+        }
+    }
+
+    private fun cancelAndDispatch(context: CoroutineContext, block: Runnable, failure: Throwable?) {
+        val cancellation = CancellationException("Klib main dispatcher is no longer available")
+        cancellation.initCause(failure)
+        try {
+            context[Job]?.cancel(cancellation)
+        } finally {
+            // Only cancellation cleanup is allowed away from the server queue.
+            Dispatchers.Default.dispatch(context, block)
         }
     }
 

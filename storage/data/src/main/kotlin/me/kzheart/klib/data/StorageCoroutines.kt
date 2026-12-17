@@ -6,7 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.future.await
+import me.kzheart.klib.scope.observeOperation
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resumeWithException
 
@@ -23,16 +23,16 @@ suspend fun StorageProvider.openAwait(): StorageSession = suspendCancellableCoro
     }
 }
 suspend fun StorageSession.getAwait(namespace: String, key: String): ByteArray? =
-    get(namespace, key).await().orElse(null)
+    get(namespace, key).observeOperation().orElse(null)
 suspend fun StorageSession.putAwait(namespace: String, key: String, value: ByteArray) {
-    put(namespace, key, value).await()
+    put(namespace, key, value).observeOperation()
 }
-suspend fun StorageSession.deleteAwait(namespace: String, key: String) { delete(namespace, key).await() }
-suspend fun StorageSession.entriesAwait(namespace: String): Map<String, ByteArray> = entries(namespace).await()
+suspend fun StorageSession.deleteAwait(namespace: String, key: String) { delete(namespace, key).observeOperation() }
+suspend fun StorageSession.entriesAwait(namespace: String): Map<String, ByteArray> = entries(namespace).observeOperation()
 
 /** The transaction body is deliberately NON-suspending and stays on the provider executor. */
 suspend fun <T> StorageSession.transactionAwait(block: TransactionContext.() -> T): T =
-    transaction { it.block() }.await()
+    transaction { it.block() }.observeOperation()
 
 /** Owns an async session for a suspending block, closing it on success, failure or cancellation.
  * The block may suspend between operations; transactionAwait bodies remain non-suspending.

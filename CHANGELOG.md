@@ -1,5 +1,10 @@
 # 更新日志
 
+## 0.19.10 — 2026-12-17
+
+- Core 关闭或重建作用域时等待已开始的同步回调结束，再在锁外取消整棵子树的任务并逆序释放资源，避免数据库排空与完成回调互等。内置同步执行器在排空期间拒绝新任务。
+- Data 和 JDBC 的挂起读写及事务仅取消观察，已受理的排队操作继续执行。真实排空超时仍报告失败。
+
 ## 0.19.9 — 2026-12-16
 
 - UI 新增 `CloseReason.OPEN_CANCELLED`：开窗被其他插件取消时，`MenuRenderer.open` 返回已关闭的会话，`openReactive` 返回 `isCurrent() == false` 的会话，不再抛 `menu was replaced while opening`、不记渲染错误，也不残留活跃窗口或子 Scope。

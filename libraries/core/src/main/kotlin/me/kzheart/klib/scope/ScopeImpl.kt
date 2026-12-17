@@ -21,8 +21,9 @@ class ScopeImpl private constructor(
     private val capabilities = HashMap<Class<*>, Any>()
     private val changed: Condition = parent?.changed ?: stateLock.newCondition()
     private var state = if (rebuildAction == null) State.OPEN else State.BUILDING
-    private var transitionOwner = if (state == State.BUILDING) Thread.currentThread() else null
-    private val callbacks = HashMap<Thread, Int>()
+    private val activeStack: HashMap<Thread, MutableList<ScopeImpl>> = parent?.activeStack ?: HashMap()
+    private var callbacks = 0
+    private var pendingDrain: NodeDrain? = null
     private var generation: ScopeGeneration = ScopeGeneration(this, parent?.generation)
 
     constructor(name: String) : this(name, null, null, ReentrantLock())
@@ -88,20 +89,34 @@ class ScopeImpl private constructor(
     override fun dispose() = close()
     override fun close() = transition(false)
 
-    // A child that is already draining must stay attached until its last resource has finished.
-    // Scan every branch even if one is busy, so a self-wait in another branch always fails fast.
-    private fun busy(): Boolean {
-        val thread = Thread.currentThread()
-        check(transitionOwner !== thread && !callbacks.containsKey(thread)) {
-            "Reentrant lifecycle transition: $name"
+    // Only executing frames count as reentry. A reserved child may still be closed by
+    // its parent's disposer. The parent chain survives detachment, including skipped levels.
+    private fun isSelfOrAncestorOf(active: ScopeImpl): Boolean {
+        var node: ScopeImpl? = active
+        while (node != null) {
+            if (node === this) return true
+            node = node.parent
         }
-        var busy = transitionOwner != null || callbacks.isNotEmpty()
-        for (child in children.values) if (child.busy()) busy = true
-        return busy
+        return false
     }
 
+    private fun enter() {
+        activeStack.getOrPut(Thread.currentThread()) { mutableListOf() }.add(this)
+    }
+
+    private fun leave() {
+        val thread = Thread.currentThread()
+        val stack = activeStack.getValue(thread)
+        check(stack.removeAt(stack.lastIndex) === this)
+        if (stack.isEmpty()) activeStack.remove(thread)
+        changed.signalAll()
+    }
+
+    private fun busy(): Boolean = state != State.OPEN || callbacks != 0 || children.values.any { it.busy() }
+
     internal fun transition(rebuilding: Boolean, expected: ScopeGeneration? = null) {
-        val drain = stateLock.withLock {
+        val thread = Thread.currentThread()
+        stateLock.withLock {
             while (true) {
                 if (expected != null && generation !== expected) {
                     check(!rebuilding) { "Scope generation is no longer active: $name" }
@@ -111,89 +126,111 @@ class ScopeImpl private constructor(
                     check(!rebuilding) { "Scope is closed: $name" }
                     return
                 }
-                if (!busy()) break
+                check(activeStack[thread]?.any(::isSelfOrAncestorOf) != true) {
+                    "Reentrant lifecycle transition: $name"
+                }
+                if (pendingDrain?.ownerThread === thread) {
+                    check(!rebuilding) { "Scope lifecycle is already changing: $name" }
+                    break
+                }
+                if (!busy()) {
+                    snapshot(rebuilding)
+                    break
+                }
                 changed.awaitUninterruptibly()
             }
-            snapshot(rebuilding)
         }
-        val failure = drain.release((if (rebuilding) "Failed to rebuild scope " else "Failed to close scope ") + name)
-        finish(drain, rebuilding && failure == null)
-        if (failure != null) throw failure
-        if (rebuilding) initialize()
+        drainPending()
     }
 
-    // BUILDING reserves the node while setup (including nested scopes) runs synchronously.
-    // Failed setup uses the same unlocked disposal path, even when nested inside a rebuild.
     private fun initialize() {
+        stateLock.withLock { enter() }
         try {
             rebuildAction?.accept(this)
         } catch (setupFailure: Throwable) {
-            val drain = stateLock.withLock {
-                while (callbacks.isNotEmpty() || children.values.any { it.busy() }) changed.awaitUninterruptibly()
+            stateLock.withLock {
+                leave()
+                while (callbacks != 0 || children.values.any { it.busy() }) changed.awaitUninterruptibly()
                 snapshot(false)
             }
-            val cleanup = drain.release("Failed to clean up scope $name")
-            finish(drain, false)
-            cleanup?.let(setupFailure::addSuppressed)
+            try { drainPending("Failed to clean up scope $name") }
+            catch (cleanup: ScopeLifecycleException) { setupFailure.addSuppressed(cleanup) }
             throw propagate(setupFailure)
         }
         stateLock.withLock {
             state = State.OPEN
-            transitionOwner = null
-            changed.signalAll()
+            leave()
         }
     }
 
-    private class Drain {
-        val nodes = mutableListOf<ScopeImpl>()
-        val attachments = mutableListOf<Disposable>()
-        val resources = mutableListOf<Disposable>()
-
-        fun release(message: String): ScopeLifecycleException? {
-            var aggregate: ScopeLifecycleException? = null
-            for (batch in listOf(attachments, resources)) for (resource in batch) {
-                try { resource.dispose() } catch (failure: Throwable) {
-                    val errors = aggregate ?: ScopeLifecycleException(message).also { aggregate = it }
-                    errors.addFailure(failure)
-                }
-            }
-            return aggregate
-        }
+    private class NodeDrain(
+        val rebuilding: Boolean,
+        val attachments: ArrayDeque<Disposable>
+    ) {
+        val ownerThread: Thread = Thread.currentThread()
+        val items = mutableListOf<Disposable>()
     }
 
-    private fun snapshot(rebuilding: Boolean, drain: Drain = Drain()): Drain {
+    // Reserve the subtree atomically. Each child keeps its own reverse-order resource list.
+    private fun snapshot(rebuilding: Boolean, attachments: ArrayDeque<Disposable> = ArrayDeque()) {
         state = if (rebuilding) State.REBUILDING else State.CLOSING
-        transitionOwner = Thread.currentThread()
         generation.invalidate()
-        drain.nodes.add(this)
-        generation.detachInto(drain.attachments)
+        generation.detachInto(attachments)
+        val drain = NodeDrain(rebuilding, attachments)
+        pendingDrain = drain
+        fun reserve(child: ScopeImpl) {
+            child.snapshot(false, attachments)
+            drain.items.add(Disposable { child.drainPending() })
+        }
         for (resource in resources.asReversed()) {
-            if (resource is ScopeImpl && resource.parent === this && children.remove(resource.name) === resource)
-                resource.snapshot(false, drain)
-            else drain.resources.add(resource)
+            if (resource is ScopeImpl && resource.parent === this && children.remove(resource.name, resource))
+                reserve(resource)
+            else drain.items.add(resource)
         }
         // A removed child still belongs to this generation, but no longer owns a resource slot.
-        children.values.forEach { it.snapshot(false, drain) }
+        children.values.forEach(::reserve)
         resources.clear()
         children.clear()
-        return drain
     }
 
-    private fun finish(drain: Drain, rebuild: Boolean) = stateLock.withLock {
-        for (node in drain.nodes) {
-            node.capabilities.clear()
-            node.transitionOwner = null
-            node.state = State.CLOSED
+    private fun drainPending(message: String? = null) {
+        val drain = stateLock.withLock {
+            val reserved = pendingDrain ?: return // already drained by an earlier disposer
+            check(reserved.ownerThread === Thread.currentThread())
+            pendingDrain = null
+            enter()
+            reserved
         }
-        if (rebuild) {
-            generation = ScopeGeneration(this, parent?.generation)
-            state = State.BUILDING
-            transitionOwner = Thread.currentThread()
-        } else {
-            parent?.resources?.remove(this)
-            parent?.children?.remove(name)
+        var failure: ScopeLifecycleException? = null
+        fun release(resource: Disposable) {
+            try { resource.dispose() } catch (cause: Throwable) {
+                val errors = failure ?: ScopeLifecycleException(message ?:
+                    if (drain.rebuilding) "Failed to rebuild scope $name" else "Failed to close scope $name"
+                ).also { failure = it }
+                errors.addFailure(cause)
+            }
         }
-        changed.signalAll()
+        try {
+            // Shared only by this drain thread. Even a close from cancellation cleanup
+            // must exhaust the subtree's attachments before touching ordinary resources.
+            while (drain.attachments.isNotEmpty()) release(drain.attachments.removeFirst())
+            drain.items.forEach(::release)
+        } finally {
+            stateLock.withLock {
+                capabilities.clear()
+                if (drain.rebuilding && failure == null) {
+                    generation = ScopeGeneration(this, parent?.generation)
+                    state = State.BUILDING
+                } else {
+                    state = State.CLOSED
+                    parent?.resources?.remove(this)
+                    parent?.children?.remove(name)
+                }
+                leave()
+            }
+        }
+        failure?.let { throw it }
+        if (drain.rebuilding) initialize()
     }
 
     @JvmName("generation")
@@ -206,19 +243,18 @@ class ScopeImpl private constructor(
     }
     @JvmName("runInGeneration")
     internal fun runInGeneration(expected: ScopeGeneration, action: Runnable): Boolean {
-        val thread = Thread.currentThread()
         stateLock.withLock {
             if (generation !== expected || !expected.isActive() || state != State.OPEN && state != State.BUILDING) return false
-            callbacks[thread] = (callbacks[thread] ?: 0) + 1
+            callbacks++
+            enter()
         }
         try {
             action.run()
             return true
         } finally {
             stateLock.withLock {
-                val depth = callbacks.getValue(thread) - 1
-                if (depth == 0) callbacks.remove(thread) else callbacks[thread] = depth
-                if (callbacks.isEmpty()) changed.signalAll()
+                callbacks--
+                leave()
             }
         }
     }
